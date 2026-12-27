@@ -86,10 +86,12 @@ pub struct Hosted {
     items_combat_switchable: Vec<u16>,
     /// True if a non-switchable mod replaces `items.combat`.
     items_combat_always: bool,
-    /// Cached value from the latest `Break` so `resume_waiting` can wake the
-    /// paused sim when an inventory `Action::UseItem` arrives while `items.combat`
-    /// is replaced.
-    items_combat_active: bool,
+    /// The latest `Break`, so `resume_waiting` can tell which waiting action
+    /// wakes the paused sim.
+    latest_break: Break,
+    /// The items of the level in play, which say whose use a mode that
+    /// replaces `items.combat` takes during a break.
+    library: Option<Arc<sim::script::Library>>,
     /// The game's player portraits, which a guest's new character is checked
     /// against before the world gets it (`co_pcs::check`).
     portraits: Option<session::portraits::Portraits>,
@@ -103,6 +105,8 @@ pub struct Hosted {
 pub struct Break {
     pub paused_by: Option<Seat>,
     pub active_modes: Vec<u16>,
+    /// The party's items, while a break is active.
+    pub goods: Option<Arc<sim::inventory::Goods>>,
 }
 
 impl Break {
@@ -110,6 +114,7 @@ impl Break {
         Self {
             paused_by: snapshot.paused_by,
             active_modes: snapshot.active_sim_modes.clone(),
+            goods: snapshot.paused_by.map(|_| snapshot.goods.clone()),
         }
     }
 
@@ -129,28 +134,33 @@ impl Hosted {
             pause_actions: Vec::new(),
             items_combat_switchable: Vec::new(),
             items_combat_always: false,
-            items_combat_active: false,
+            latest_break: Break::default(),
+            library: None,
             portraits: None,
             orders: Vec::new(),
         }
     }
 
-    fn items_combat_active(&self, break_: &Break) -> bool {
-        self.items_combat_always
-            || self
-                .items_combat_switchable
-                .iter()
-                .any(|&idx| break_.is_mode_active(idx))
+    /// Whether a combat mode queues the use of `item` during the latest break.
+    /// The engine takes any other item's use only in a running step, so that
+    /// use waits for the break to end.
+    fn queues_in_break(&self, item: u32) -> bool {
+        let replaced = self.items_combat_always
+            || (self.items_combat_switchable.iter())
+                .any(|&idx| self.latest_break.is_mode_active(idx));
+        let used_by_mode = || {
+            let goods = self.latest_break.goods.as_ref()?;
+            let (_, held) = goods.items.iter().find(|(id, _)| *id == item)?;
+            let facts = goods.facts(self.library.as_ref()?.items(), &held.template)?;
+            Some(facts.used_by_combat_mode())
+        };
+        replaced && used_by_mode().unwrap_or(false)
     }
 
     fn passes_break(&self, seat: Seat, action: &Action) -> bool {
-        self.passes_break_with(seat, action, self.items_combat_active)
-    }
-
-    fn passes_break_with(&self, seat: Seat, action: &Action, items_combat: bool) -> bool {
         match action {
             Action::Mod { mod_index, tag, .. } => self.pause_actions.contains(&(*mod_index, *tag)),
-            Action::UseItem { .. } => items_combat,
+            Action::UseItem { item, .. } => self.queues_in_break(*item),
             _ => sim::party::passes_break(seat, action),
         }
     }
@@ -203,8 +213,7 @@ impl Hosted {
     }
 
     pub(crate) fn commands_for(&mut self, tick: u64, break_: &Break) -> TickInput {
-        let items_combat = self.items_combat_active(break_);
-        self.items_combat_active = items_combat;
+        self.latest_break = break_.clone();
         let mut input = self.server.commands_for(tick);
         // The host's orders go in first and never wait for a break: they
         // say who sits where, which a break does not stop.
@@ -223,11 +232,7 @@ impl Hosted {
                 continue;
             }
             let host_order = matches!(action, Action::Host(_));
-            if ends
-                || host_order
-                || action == Action::Resume
-                || self.passes_break_with(seat, &action, items_combat)
-            {
+            if ends || host_order || action == Action::Resume || self.passes_break(seat, &action) {
                 input.act(seat, action);
             } else {
                 self.after_break.push((seat, action));
@@ -647,10 +652,7 @@ impl Solo {
         items_combat_switchable.sort_unstable();
         items_combat_switchable.dedup();
         let initial_break = Break::of(start);
-        let initial_items_combat = items_combat_always
-            || items_combat_switchable
-                .iter()
-                .any(|&idx| initial_break.is_mode_active(idx));
+        let library = level.scripts().cloned();
         let ja_assets = !level.odyssey_only();
         let (hosted, client_end, net, address, recv_buffer) = match socket {
             // The lobby's players are kept: each is welcomed into its seat
@@ -662,7 +664,8 @@ impl Solo {
                     locked.pause_actions = pause_actions;
                     locked.items_combat_switchable = items_combat_switchable;
                     locked.items_combat_always = items_combat_always;
-                    locked.items_combat_active = initial_items_combat;
+                    locked.latest_break = initial_break;
+                    locked.library = library;
                     locked.server.set_allow_client_mods(allow_client_mods);
                     locked.server.set_ja_assets(ja_assets);
                     locked.server.begin(now(), config, request, &open.seats);
@@ -697,7 +700,8 @@ impl Solo {
                     pause_actions,
                     items_combat_switchable,
                     items_combat_always,
-                    items_combat_active: initial_items_combat,
+                    latest_break: initial_break,
+                    library,
                     ..Hosted::new(server, host_end)
                 }));
                 let net = socket
@@ -1336,9 +1340,11 @@ impl Solo {
     pub fn installed(&mut self, announcement: Announcement, after: &Snapshot, level: &Level) {
         let now = self.now();
         self.level = level.clone();
-        lock(&self.hosted)
-            .server
-            .installed(now, announcement, after);
+        {
+            let mut hosted = lock(&self.hosted);
+            hosted.library = level.scripts().cloned();
+            hosted.server.installed(now, announcement, after);
+        }
         self.log_hash(after);
         self.level_owed = true;
         self.pump();

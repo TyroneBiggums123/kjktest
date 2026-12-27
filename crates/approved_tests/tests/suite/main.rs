@@ -8,6 +8,7 @@ mod fsr_context;
 #[path = "../vanilla_gff/mod.rs"]
 mod vanilla_gff;
 
+mod batch4_gameplay_and_arrivals;
 mod companion_maps;
 mod death_clip_throws;
 mod dialogue_voices;
