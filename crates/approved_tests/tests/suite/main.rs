@@ -8,6 +8,7 @@ mod classic_mock;
 mod vanilla_gff;
 
 mod companion_maps;
+mod death_clip_throws;
 mod dialogue_voices;
 mod loose_cloth;
 mod main_shader_soft_switches;
