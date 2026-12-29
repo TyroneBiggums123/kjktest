@@ -844,6 +844,8 @@ pub(super) struct Engine<'a> {
     pub(super) out: &'a mut Out,
     pub(super) book: &'a rules::RuleBook,
     pub(super) iterators: &'a mut super::Iterators,
+    /// Whom a party power's impact reaches (`GuestReach`).
+    pub(super) guest_reach: &'a mut super::GuestReach,
     /// The cast whose impact runs, if this is one.
     pub(super) spell: Option<&'a super::Cast>,
     /// The running script (whose code deferred blocks are).
@@ -1390,6 +1392,9 @@ impl Engine<'_> {
         by: ObjectId,
         seconds: f32,
     ) {
+        if !self.guest_reach.reaches(target) {
+            return;
+        }
         let named = |name: &str, fallback: i32| self.library.constant(name).unwrap_or(fallback);
         let until = if duration == named("DURATION_TYPE_INSTANT", 0) {
             None
@@ -2392,12 +2397,18 @@ impl Engine<'_> {
             // one has a user's actions waiting.
             GetUserActionsPending => Value::Int(0),
             ObjectToString => string(format!("{:x}", object(args, 0).0)),
-            GetPartyMemberByIndex => Value::Object(
-                usize::try_from(int(args, 0))
-                    .ok()
-                    .and_then(|at| self.party().get(at).copied())
-                    .unwrap_or(ObjectId::INVALID),
-            ),
+            GetPartyMemberByIndex => {
+                let at = usize::try_from(int(args, 0)).ok();
+                if self.spell.is_some() && at == Some(2) {
+                    self.guest_reach.walked = true;
+                }
+                let member = if self.guest_reach.only.is_empty() {
+                    at.and_then(|at| self.party().get(at).copied())
+                } else {
+                    at.and_then(|at| self.guest_reach.only.get(at).copied())
+                };
+                Value::Object(member.unwrap_or(ObjectId::INVALID))
+            }
             // True for a main character. It is also true for a character a
             // player controls, which is the companion leading (T3-M4 at the
             // Sith base's door) or the companion a guest drives. This is
@@ -4369,7 +4380,9 @@ impl Engine<'_> {
                 }
             })),
             RemoveEffect => {
-                if let Some((owner, lasting)) = self.slot(args, 1) {
+                if let Some((owner, lasting)) = self.slot(args, 1)
+                    && self.guest_reach.reaches(owner)
+                {
                     let after = self.state.applied.len() as u32;
                     self.state.removed.push((owner.0, Some(lasting.id), after));
                 }
@@ -5209,7 +5222,9 @@ impl Engine<'_> {
             }
             SignalEvent => {
                 let target = object(args, 0);
-                if let Some(script) = view.hook(target, Hook::UserDefined) {
+                if let Some(script) = view.hook(target, Hook::UserDefined)
+                    && self.guest_reach.reaches(target)
+                {
                     let mut pending = Pending::new(&script, target);
                     pending.number = handle(args, 1).0 as i32;
                     pending.ai = self.event.ai == Some(target);
@@ -6133,6 +6148,7 @@ impl Engine<'_> {
             out: &mut *self.out,
             book: self.book,
             iterators: &mut *self.iterators,
+            guest_reach: &mut *self.guest_reach,
             spell: self.spell,
             script,
             event: Event {

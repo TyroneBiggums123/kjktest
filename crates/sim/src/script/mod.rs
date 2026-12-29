@@ -2781,6 +2781,27 @@ pub type SpellEvent = (ObjectId, i32, bool);
 /// and how far along: for one step's scripts.
 pub(super) type Iterators = BTreeMap<(u32, u8), (Vec<ObjectId>, usize)>;
 
+/// How a power's impact script reaches the guests' own characters in a
+/// multi-PC session (`Step::impact`). KOTOR's party powers (Heal, Cure,
+/// Energy Resistance, Battle Meditation) walk `GetPartyMemberByIndex` from 0
+/// to 2, and the guests' characters are never in that list.
+#[derive(Debug, Default)]
+pub(super) struct GuestReach {
+    /// The impact asked for the party's third member: it walks the party.
+    pub(super) walked: bool,
+    /// The guests' characters the impact runs again for. They are the whole
+    /// party it sees, and nothing it does reaches anyone else. Empty in
+    /// every other run.
+    pub(super) only: Vec<ObjectId>,
+}
+
+impl GuestReach {
+    /// Whether what the script does may reach `who`.
+    pub(super) fn reaches(&self, who: ObjectId) -> bool {
+        self.only.is_empty() || self.only.contains(&who)
+    }
+}
+
 impl View<'_> {
     pub fn thing(&self, id: ObjectId) -> Option<&Thing> {
         self.things
@@ -3707,6 +3728,7 @@ struct Step<'a> {
     out: &'a mut Out,
     book: &'a rules::RuleBook,
     iterators: Iterators,
+    guest_reach: GuestReach,
     runs: usize,
     /// The seats whose Leave stopped their watching this step (R9a,
     /// `pazaak::asked_to_watch`): spent, it leaves no conversation.
@@ -3974,6 +3996,7 @@ impl Step<'_> {
             out: &mut *self.out,
             book: self.book,
             iterators: &mut self.iterators,
+            guest_reach: &mut self.guest_reach,
             spell,
             script,
             event,
@@ -4872,9 +4895,26 @@ impl Step<'_> {
         let last = &mut self.state.last;
         last.insert((cast.caster.0, last::SPELL_TARGET), cast.target.0);
         last.insert((cast.caster.0, last::POWER_LANDED), 0);
-        if let Some(script) = self.library.impact(cast.row) {
+        let Some(script) = self.library.impact(cast.row) else {
+            return;
+        };
+        self.guest_reach = GuestReach::default();
+        self.run_as(script, cast.caster, Event::default(), None, Some(cast));
+        // A power that walked the party runs again for the guests' own
+        // characters, whom the walk cannot name.
+        let guests: Vec<ObjectId> = if self.guest_reach.walked
+            && self.view.multi_pc
+            && in_party(self.view, self.state, cast.caster) | self.view.co_pc(cast.caster).is_some()
+        {
+            self.view.co_pcs.iter().map(|pc| pc.id).collect()
+        } else {
+            Vec::new()
+        };
+        for some in guests.chunks(3) {
+            self.guest_reach.only = some.to_vec();
             self.run_as(script, cast.caster, Event::default(), None, Some(cast));
         }
+        self.guest_reach = GuestReach::default();
     }
 
     /// `id`'s own attack or talent begins: its rounds are no scene's any
@@ -5385,6 +5425,7 @@ pub fn run_due_with_rules(
         out,
         book,
         iterators: Iterators::new(),
+        guest_reach: GuestReach::default(),
         runs: 0,
         left_watching: Vec::new(),
     };

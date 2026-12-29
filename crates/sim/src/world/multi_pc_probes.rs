@@ -219,6 +219,14 @@ int GetIsObjectValid(object oObject);
 void SetGlobalNumber(string sIdentifier, int nValue);
 // 7
 int ChangeObjectAppearance(object oObjectToChange, int nAppearance);
+// 8
+object GetPartyMemberByIndex(int nIndex);
+// 9
+effect EffectHeal(int nDamageToHeal);
+// 10
+void ApplyEffectToObject(int nDurationType, effect eEffect, object oTarget, float fDuration=0.0f);
+// 11
+void ActionCastSpellAtObject(int nSpell, object oTarget, int nMetaMagic=0, int bCheat=FALSE, int nDomainLevel=0, int nProjectilePathType=0, int bInstantSpell=FALSE);
 "#;
 
 fn call(routine: u16, args: u8) -> Op {
@@ -2281,8 +2289,93 @@ fn everyone_down_loses_the_party() -> Result<String, String> {
     )
 }
 
+/// A party power reaches everyone once: a script that heals 5 points of
+/// `GetPartyMemberByIndex` 0, 1 and 2, as KOTOR's Heal does, heals the
+/// protagonist, both companions and every guest's character by 5, whether
+/// the protagonist or a guest casts it.
+fn party_power_reaches_guests() -> Result<String, String> {
+    const ROW: u16 = 3;
+    let heals = || {
+        let mut asm = Asm::default();
+        for at in 0..3 {
+            asm.op(Op::Const(Const::Float(0.0)))
+                .op(Op::Const(Const::Int(at)))
+                .op(call(8, 1))
+                .op(Op::Const(Const::Int(5)))
+                .op(call(9, 1))
+                .op(Op::Const(Const::Int(0)))
+                .op(call(10, 4));
+        }
+        asm.op(Op::Retn);
+        asm
+    };
+    let casts = || {
+        let mut asm = Asm::default();
+        for value in [1, 0, 0, 1, 0] {
+            asm.op(Op::Const(Const::Int(value)));
+        }
+        asm.op(Op::Const(Const::Object(0)))
+            .op(Op::Const(Const::Int(i32::from(ROW))))
+            .op(call(11, 7))
+            .op(Op::Retn);
+        asm
+    };
+    let healed = |by_guest: bool| -> Result<Vec<i32>, String> {
+        let mut impacts = vec![String::new(); 8];
+        impacts[usize::from(ROW)] = "heals".into();
+        let lib = crate::probe::library_with(
+            ROUTINES,
+            [("heals", heals().build()), ("casts", casts().build())],
+            crate::script::Talents {
+                spells: vec![crate::script::Talent::default(); 8],
+                impacts,
+                ..crate::script::Talents::default()
+            },
+        );
+        let (mut world, _, members) = session_with(lib)?;
+        let guests = [join(&mut world, 3, 21)?, join(&mut world, 1, 22)?];
+        let snap = steps(&mut world, 2);
+        let host = snap
+            .entities
+            .iter()
+            .find(|e| e.kind == Kind::Avatar(crate::PcSlot(0)))
+            .map(|e| e.id)
+            .ok_or("no protagonist")?;
+        let all = [host, members[0], members[1], guests[0], guests[1]];
+        let health = |world: &mut SimWorld| -> Vec<i32> {
+            let snap = world.snapshot();
+            all.iter()
+                .map(|id| {
+                    snap.entities
+                        .iter()
+                        .find(|e| e.id == *id)
+                        .and_then(|e| e.fighter.as_ref())
+                        .map_or(-1, |f| f.hp as i32)
+                })
+                .collect()
+        };
+        for id in all {
+            poke(&mut world, id, |f, _| f.hp = 300);
+        }
+        let before = health(&mut world);
+        run_script(&mut world, "casts", if by_guest { guests[0] } else { host });
+        steps(&mut world, 30);
+        Ok(health(&mut world)
+            .iter()
+            .zip(before)
+            .map(|(after, before)| (after - before) / 100)
+            .collect())
+    };
+    let (host, guest) = (healed(false)?, healed(true)?);
+    check(
+        host == [5; 5] && guest == [5; 5],
+        format!("host's cast healed {host:?}, a guest's {guest:?} (5 each wanted)"),
+    )
+}
+
 pub fn probes() -> crate::probe::Checks {
     vec![
+        ("party_power_reaches_guests", party_power_reaches_guests()),
         (
             "everyone_down_loses_the_party",
             everyone_down_loses_the_party(),
