@@ -4008,6 +4008,9 @@ impl Step<'_> {
             Some(&due.deferred),
             due.spell.as_ref(),
         );
+        // A conversation that ended is done with once none of its code waits.
+        let State { talk, delayed, .. } = &mut *self.state;
+        (talk.left).retain(|id, _| delayed.iter().any(|code| code.talk == Some(*id)));
     }
 
     /// Runs the code `AssignCommand` handed out since `from` (of

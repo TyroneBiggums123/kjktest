@@ -5892,7 +5892,7 @@ impl Engine<'_> {
                         .copied()
                         .unwrap_or(ObjectId::INVALID)
                 });
-                let player = self.state.talk.asker_of_running(pc).unwrap_or(pc);
+                let player = self.asker(pc).unwrap_or(pc);
                 let players = (runs_for, player);
                 if super::pazaak::start(self.library, self.state, &call, players) {
                     let talk = super::dialogue::running(&self.state.talk, &self.event);
@@ -6068,13 +6068,24 @@ impl Engine<'_> {
         }
     }
 
+    /// The body whose use or pick led to this run through a conversation,
+    /// when that is not `pc`: the conversation's own script, its end script,
+    /// or code either deferred. One whose player has left since has none.
+    fn asker(&self, pc: ObjectId) -> Option<ObjectId> {
+        let talk = &self.state.talk;
+        talk.asker_of_running(pc).or_else(|| {
+            talk.asker_of_deferred(self.event.talk, pc)
+                .filter(|asker| self.view.seat_of(*asker).is_some())
+        })
+    }
+
     /// `OpenStore`: `player` trades with `store` (its markup and markdown
     /// raised by `bonus`), the store's `OnOpenStore` runs, and its screen
     /// opens for that player. Nothing for what is not a store or a player.
     fn open_store(&mut self, store: ObjectId, player: ObjectId, bonus: [i32; 2]) -> Value {
         // A guest who clicked the merchant trades: the store opens for the
         // body that asked, not for the host's character speaking (I30 P8).
-        let asked = self.state.talk.asker_of_running(player);
+        let asked = self.asker(player);
         // The host's character and the companion it leads with are one
         // player. The store opens for the body the first seat acts through,
         // because its screen and its trades are that body's. Larrim's store
@@ -6927,7 +6938,8 @@ impl Engine<'_> {
     /// 2. The companion a guest drives whose act raised the event
     ///    (`Event::leads`).
     /// 3. The body whose use raised the event (`Event::asker`), or that asked
-    ///    for the conversation that is ending (`Talk::ending`).
+    ///    for the conversation that is ending (`Talk::ending`) or whose code
+    ///    runs now (`Talk::asker_of_deferred`).
     ///
     /// `None` when nobody's use did, such as a story's script: the bench then
     /// shows for every player.
@@ -6940,6 +6952,11 @@ impl Engine<'_> {
             .or(self.event.leads.filter(played))
             .or(self.event.asker.filter(played))
             .or(self.state.talk.ending.filter(played))
+            .or_else(|| {
+                let talk = &self.state.talk;
+                talk.asker_of_deferred(self.event.talk, ObjectId::INVALID)
+                    .filter(played)
+            })
     }
 
     /// Whether `id` is a player's character: a PC, a guest's character in

@@ -507,6 +507,12 @@ pub struct Talk {
     /// The asker of the conversation whose end script runs now (not saved:
     /// within a step).
     pub(super) ending: Option<ObjectId>,
+    /// The askers of the conversations that ended while code their scripts
+    /// deferred still waits, by conversation (not saved: what a save taken
+    /// meanwhile opens is for the first seat, as with no asker). Most
+    /// merchants open their store a tenth of a second after the
+    /// conversation that asked for it.
+    pub(super) left: BTreeMap<u32, ObjectId>,
     /// The entry a reply queued behind `ActionPauseConversation`: opened
     /// once the conversation is no longer on hold (`pass::advance`).
     pub(super) pending_entry: BTreeMap<u32, u32>,
@@ -995,6 +1001,16 @@ impl Talk {
             .and_then(|id| self.index(id))
             .map(|at| self.conversations[at].asker)
             .or(self.ending)
+            .filter(|asker| *asker != ObjectId::INVALID && *asker != pc)
+    }
+
+    /// As `asker_of_running`, for code that conversation `id`'s script
+    /// deferred (`Event::talk`), whether the conversation goes on or ended.
+    pub(super) fn asker_of_deferred(&self, id: Option<u32>, pc: ObjectId) -> Option<ObjectId> {
+        let id = id?;
+        self.index(id)
+            .map(|at| self.conversations[at].asker)
+            .or_else(|| self.left.get(&id).copied())
             .filter(|asker| *asker != ObjectId::INVALID && *asker != pc)
     }
 
@@ -1662,6 +1678,9 @@ impl Step<'_> {
         let user = self.state.talk.user.replace(c.initiator);
         self.finish(id, (c.owner, c.pc), &c.dialog, (aborted, Heard::Area), true);
         (self.state.talk.ending, self.state.talk.user) = (None, user);
+        if self.state.delayed.iter().any(|code| code.talk == Some(id)) {
+            self.state.talk.left.insert(id, c.asker);
+        }
         if !aborted {
             super::pazaak::watch_after_talk(self.view, self.state, &c);
         }

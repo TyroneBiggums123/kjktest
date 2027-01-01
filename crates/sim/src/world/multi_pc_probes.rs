@@ -2644,8 +2644,206 @@ fn a_bench_opens_for_who_used_it() -> Result<String, String> {
     )
 }
 
+/// The store of `a_shop_opens_for_who_asked`, its object and its terms.
+const SHOP: &str = "probe_shop";
+const SHOP_TERMS: crate::inventory::Terms = crate::inventory::Terms {
+    markup: 150,
+    markdown: 40,
+    sells: true,
+    buys: true,
+};
+
+/// Scripts that open `SHOP`: for `GetPCSpeaker()` or `GetFirstPC()`, at once
+/// or a tenth of a second later, as the games' merchants do.
+fn shop_lib() -> crate::script::Library {
+    const CATALOG: &str = r#"
+// 0
+object GetFirstPC();
+// 1
+object GetPCSpeaker();
+// 2
+object GetObjectByTag(string sTag, int nNth=0);
+// 3
+void DelayCommand(float fSeconds, action aActionToDelay);
+// 4
+void OpenStore(object oStore, object oPC, int nBonusMarkUp=0, int nBonusMarkDown=0);
+"#;
+    let opens = |who: u16, later: bool| {
+        let mut asm = Asm::default();
+        let open = [
+            Op::Const(Const::Int(0)),
+            Op::Const(Const::Int(0)),
+            call(who, 0),
+            Op::Const(Const::Int(0)),
+            Op::Const(Const::String(SHOP.as_bytes().to_vec())),
+            call(2, 2),
+            call(4, 4),
+        ];
+        if later {
+            asm.op(Op::StoreState { bp: 0, sp: 0 }).to(Op::Jmp, "delay");
+        }
+        for op in open {
+            asm.op(op);
+        }
+        asm.op(Op::Retn);
+        if later {
+            asm.label("delay")
+                .op(Op::Const(Const::Float(0.1)))
+                .op(call(3, 2))
+                .op(Op::Retn);
+        }
+        asm
+    };
+    script_lib(
+        CATALOG,
+        vec![
+            ("shop_speaker", opens(1, false)),
+            ("shop_first", opens(0, false)),
+            ("shop_speaker_late", opens(1, true)),
+            ("shop_first_late", opens(0, true)),
+        ],
+    )
+}
+
+/// The player in `seat` skips the line and takes the reply that ends their
+/// conversation, until none goes on, for at most 500 answers.
+fn talk_out(world: &mut SimWorld, seat: u8) {
+    let scripts = scripts_of(world);
+    let heard = scripts.state.talk.heard.get(&u32::from(seat)).copied();
+    drop(scripts);
+    let mut reply = heard.unwrap_or(0);
+    for pick in [Pick::Skip, Pick::Reply(1)].into_iter().cycle().take(500) {
+        if world.snapshot().talk.conversations.is_empty() {
+            break;
+        }
+        reply = answer(reply, pick);
+        let mut input = TickInput::default();
+        for who in SEATS {
+            let reply = if who == seat { reply } else { 0 };
+            let command = crate::input::Command {
+                reply,
+                ..Default::default()
+            };
+            input.insert(Seat(who), command);
+        }
+        let tick = world.tick() + 1;
+        crate::step(world, tick, &input, 8, StepReason::Authority);
+    }
+}
+
+/// A merchant's shop opens for the player who talked to the merchant, host
+/// or guest, for each way a script names its customer, at once or a moment
+/// after the conversation.
+fn a_shop_opens_for_who_asked() -> Result<String, String> {
+    let mut seen = Vec::new();
+    let mut wrong = 0;
+    for script in [
+        "shop_speaker",
+        "shop_first",
+        "shop_speaker_late",
+        "shop_first_late",
+    ] {
+        for (seat, leaves) in [(0u8, false), (1, false), (0, true), (1, true)] {
+            let entry = (crate::determinism::proving_ground().module())
+                .ok_or("the ground has no module")?
+                .entry
+                .position;
+            let merchant = crate::module::ObjectData {
+                conversation: "probe_dlg".into(),
+                ..crate::module::ObjectData::creature(
+                    "probe_merchant",
+                    "probe_merchant",
+                    entry,
+                    crate::combat::Sheet::dev_soldier(),
+                )
+            };
+            let shop = crate::module::ObjectData {
+                kind: crate::module::ObjectKind::Store,
+                tag: SHOP.into(),
+                store: Some(SHOP_TERMS),
+                ..crate::module::ObjectData::unknown(SHOP, entry, 0.0)
+            };
+            let (level, numbers) = super::drivers::probes::ground_with(vec![merchant, shop], None)?;
+            let at = numbers[1] + 1;
+            // On the merchant's line, or as the conversation ends.
+            let mut dialog = talking(2, if leaves { "" } else { script });
+            if leaves {
+                dialog.on_end = script.into();
+            }
+            let lib = talk_lib(shop_lib(), dialog).with_classes(test_classes());
+            let (mut world, _, _) =
+                party_on((level.with_scripts(lib), numbers), Guests::PartyPcs, 4)?;
+            join(&mut world, 1, 21)?;
+            let body = (steps(&mut world, 1).body(Seat(seat)))
+                .map(|entity| entity.id)
+                .ok_or("no body")?;
+            let merchant = (world.snapshot().entities.iter())
+                .find(|e| matches!(e.kind, Kind::Object(crate::module::ObjectKind::Creature, n) if n == at))
+                .map(|e| e.player.map(|p| p.origin));
+            if let Some(Some(origin)) = merchant {
+                super::drivers::probes::poke(&mut world, body, |_, ps| {
+                    ps.origin[0] = origin[0] + 40.0;
+                    ps.origin[1] = origin[1];
+                });
+            }
+            world.take_notices();
+            let verb = crate::action::Verb::Talk;
+            let snap = step_with(
+                &mut world,
+                &SEATS,
+                vec![(Seat(seat), Action::Use { object: at, verb })],
+                2,
+            );
+            let talked = !snap.talk.conversations.is_empty();
+            if leaves {
+                talk_out(&mut world, seat);
+            }
+            let snap = steps(&mut world, 30);
+            let trades: Vec<u32> = snap.goods.trades.iter().map(|(who, _)| *who).collect();
+            let right = trades == [body.0];
+            wrong += usize::from(!right);
+            seen.push(format!(
+                "{script} seat {seat} leaves {leaves} talked {talked}: {} {trades:?} body {}",
+                if right { "ok" } else { "WRONG" },
+                body.0
+            ));
+            // The other player shops there too while this one still does.
+            if leaves {
+                let other = 1 - seat;
+                let second = (snap.body(Seat(other)))
+                    .map(|entity| entity.id)
+                    .ok_or("no second body")?;
+                if let Some(Some(origin)) = merchant {
+                    super::drivers::probes::poke(&mut world, second, |_, ps| {
+                        ps.origin[0] = origin[0] - 40.0;
+                        ps.origin[1] = origin[1];
+                    });
+                }
+                let asks = vec![(Seat(other), Action::Use { object: at, verb })];
+                step_with(&mut world, &SEATS, asks, 2);
+                talk_out(&mut world, other);
+                let snap = steps(&mut world, 30);
+                let both: Vec<u32> = snap.goods.trades.iter().map(|(who, _)| *who).collect();
+                let mut wanted = vec![body.0, second.0];
+                wanted.sort_unstable();
+                let right = both == wanted;
+                wrong += usize::from(!right);
+                seen.push(format!(
+                    "{script} seat {other} as well: {} {both:?}",
+                    if right { "ok" } else { "WRONG" }
+                ));
+            }
+        }
+    }
+    check(
+        wrong == 0,
+        format!("{} shops; {}", seen.len(), seen.join("; ")),
+    )
+}
+
 pub fn probes() -> crate::probe::Checks {
     vec![
+        ("a_shop_opens_for_who_asked", a_shop_opens_for_who_asked()),
         (
             "a_bench_opens_for_who_used_it",
             a_bench_opens_for_who_used_it(),

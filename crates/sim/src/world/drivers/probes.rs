@@ -355,7 +355,7 @@ pub(in crate::world) fn ground() -> Result<(Level, [u32; 2]), String> {
 
 /// `ground` with `extra` objects placed after the companions, and the
 /// factions' standings `repute` in place of the ground's own, if given.
-fn ground_with(
+pub(in crate::world) fn ground_with(
     extra: Vec<ObjectData>,
     repute: Option<crate::module::Repute>,
 ) -> Result<(Level, [u32; 2]), String> {
