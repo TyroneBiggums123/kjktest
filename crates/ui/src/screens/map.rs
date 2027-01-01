@@ -25,8 +25,10 @@ const NOTE: f32 = 16.0;
 const CHOSEN: f32 = NOTE * 1.5;
 /// A party member's circle and the player's arrow [verify: the original's
 /// sizes].
-const CIRCLE: f32 = 16.0;
-const ARROW: f32 = 32.0;
+pub const CIRCLE: f32 = 16.0;
+pub const ARROW: f32 = 32.0;
+/// The texture of a party member's circle, the campaign's.
+pub const MEMBER: &str = "lbl_mapcircle";
 const BLACK: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
 const WHITE: [f32; 4] = [1.0; 4];
 
@@ -47,7 +49,7 @@ pub fn fitted(window: [f32; 4], size: [f32; 2]) -> [f32; 4] {
 /// Texture `name` from `source` as a quad `size` square centred on
 /// `centre`, tinted `colour`, clipped to `clip`; `None` where it does not
 /// resolve.
-fn mark(
+pub fn mark(
     textures: &mut dyn Textures,
     (source, name): (Source, &str),
     centre: [f32; 2],
@@ -175,12 +177,7 @@ impl Map {
             mark(textures, what, centre, size, colour, rect)
         };
         for at in &map.party {
-            out.extend(put(
-                (Source::Campaign, "lbl_mapcircle"),
-                *at,
-                CIRCLE,
-                palette.base,
-            ));
+            out.extend(put((Source::Campaign, MEMBER), *at, CIRCLE, palette.base));
         }
         let chosen = self.chosen(map.notes.len());
         for (n, note) in map.notes.iter().enumerate() {

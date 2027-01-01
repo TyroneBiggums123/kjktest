@@ -1815,7 +1815,11 @@ KOTOR's minimap at the HUD's top left (`ui::screens::hud::minimap`,
 own) at its own size, moved so the player's place is at `LBL_MAPVIEW`'s
 centre and clipped to it, under the skin's border (`LBL_MAPBORDER`, shown
 only with a minimap); the skin's arrow (`LBL_ARROW`'s texture, at its
-size) at the centre, turned the way the player looks. An area without a
+size) at the centre, turned the way the player looks. The rest of the
+party shows as the map page's `lbl_mapcircle` in the same colour, half the
+arrow's size as there. A companion's circle is fainter and leaves the view
+with it. Another player's stays at the view's side, towards where that
+player stands. An area without a
 map in its ARE, or whose picture the install lacks, has none, nor does a
 map TSL's `DisableMap` jammed: the page shows the skin's `lbl_static`
 then, nothing on it [verify] (`WORLD-STATE.md`, "The area's map").

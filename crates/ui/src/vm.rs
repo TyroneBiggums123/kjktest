@@ -1026,6 +1026,9 @@ pub struct MinimapView {
     pub spin: f32,
     pub used: f32,
     pub fog: Option<FogView>,
+    /// Where the rest of the party stands, as `at` says it, and whether
+    /// another player plays that character.
+    pub party: Vec<([f32; 2], bool)>,
 }
 
 /// What the HUD's target block shows (`docs/UI.md`): the target's name,

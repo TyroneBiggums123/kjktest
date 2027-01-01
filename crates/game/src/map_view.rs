@@ -69,7 +69,8 @@ fn seen(fog: Option<&FogView>, at: [f32; 2]) -> bool {
 
 /// The minimap, where the area has a map and the campaign's install its
 /// picture: `body`'s place on the picture (fractions of the whole
-/// texture), the arrow's turn for its view, and what the party explored.
+/// texture), the arrow's turn for its view, what the party explored, and
+/// where the rest of the party stands.
 pub(crate) fn minimap(
     assets: &mut GuiAssets,
     map: Option<&AreaMap>,
@@ -87,6 +88,13 @@ pub(crate) fn minimap(
         spin: spin(map, body),
         used,
         fog: fog(module, snapshot),
+        party: (snapshot.entities.iter())
+            .filter(|entity| snapshot.in_party(entity) && entity.id != body.id)
+            .map(|entity| {
+                let [across, down] = place(map, entity);
+                ([across * used, down], snapshot.seat_of(entity).is_some())
+            })
+            .collect(),
     })
 }
 

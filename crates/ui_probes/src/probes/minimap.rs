@@ -54,7 +54,7 @@ fn close(a: [f32; 2], b: [f32; 2]) -> bool {
 }
 
 pub(super) fn all() -> Vec<Check> {
-    vec![points(), arrows(), placed()]
+    vec![points(), arrows(), placed(), party()]
 }
 
 /// m01aa's north is −X (3): world Y runs across the picture, X down; read
@@ -138,6 +138,78 @@ fn arrows() -> Check {
     )
 }
 
+/// The rest of the party on KOTOR 2's minimap: the map page's circle, half
+/// the arrow's size as it is there, in the palette's colour. A companion's is
+/// fainter, lies under another player's and leaves the view with it. Another
+/// player's past a side stays at that side, towards where it stands. All of
+/// them lie under the arrow and over the layout.
+fn party() -> Check {
+    let arrow = Control {
+        border: Some(Border {
+            fill: "mm_barrow_p".into(),
+            ..Border::default()
+        }),
+        ..button("LBL_ARROW", [58, 58, 20, 20], b"")
+    };
+    let view = vec![button("LBL_MAPVIEW", [17, 5, 120, 120], b""), arrow];
+    let gui: Gui = root(640, 480, view);
+    let (colour, at) = ([0.1, 0.7, 0.9], [0.5, 0.5]);
+    // The picture is 16 square here: a whole one across is 16 pixels.
+    let party = vec![
+        ([1.0, 0.5], true),
+        ([10.5, 0.5], true),
+        ([-9.5, 5.5], true),
+        ([0.5, 1.0], false),
+        ([20.5, 0.5], false),
+    ];
+    let shown = minimap(
+        &gui,
+        &MinimapView {
+            picture: "lbl_mapm01aa".into(),
+            at,
+            used: 1.0,
+            party,
+            ..MinimapView::default()
+        },
+        1.0,
+        &mut Fake::new(),
+        Source::Skin,
+        colour,
+    );
+    let marks = shown.as_ref().map(|shown| {
+        (shown.party.iter())
+            .map(|quad| {
+                let [left, top, width, height] = quad.rect;
+                let centre = [left + width / 2.0, top + height / 2.0];
+                (centre, [width, height], quad.color, quad.clip)
+            })
+            .collect::<Vec<_>>()
+    });
+    let window = Some([17.0, 5.0, 120.0, 120.0]);
+    let tint = |alpha: f32| [colour[0], colour[1], colour[2], alpha];
+    let wanted = [
+        ([77.0, 73.0], 0.55),
+        ([397.0, 65.0], 0.55),
+        ([85.0, 65.0], 1.0),
+        ([132.0, 65.0], 1.0),
+        ([22.0, 92.5], 1.0),
+    ]
+    .map(|(centre, alpha)| (centre, [10.0, 10.0], tint(alpha), window));
+    let last = shown.map(|shown| (shown.arrow.clone(), shown.over().last()));
+    check(
+        "minimap_party",
+        expect(
+            &format!("the party's marks: {marks:?}"),
+            marks == Some(wanted.to_vec()),
+        )
+        .and(expect(
+            "the arrow over them",
+            last.is_some_and(|(arrow, last)| arrow.is_some() && arrow == last),
+        ))
+        .map(|()| "companions fainter, other players held inside, the arrow on top".into()),
+    )
+}
+
 /// KOTOR 2's view (120 square at 17, 5) and arrow (20 square): the
 /// picture (16 square here) moved so the player's point, a quarter across
 /// and half down, is at the view's centre (77, 65), clipped to the view;
@@ -171,9 +243,10 @@ fn placed() -> Check {
             cells: [2, 2],
             explored: vec![true, false, false, false],
         }),
+        ..MinimapView::default()
     };
     let mut textures = Fake::new();
-    let shown = minimap(&gui, &view, 1.0, &mut textures, Source::Skin);
+    let shown = minimap(&gui, &view, 1.0, &mut textures, Source::Skin, [1.0; 3]);
     let missing = minimap(
         &gui,
         &MinimapView {
@@ -183,6 +256,7 @@ fn placed() -> Check {
         1.0,
         &mut textures,
         Source::Skin,
+        [1.0; 3],
     );
     let rects = shown.map(
         |Minimap {
@@ -190,6 +264,7 @@ fn placed() -> Check {
              picture,
              fog,
              arrow,
+             ..
          }| {
             (
                 backing.rect,

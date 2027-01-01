@@ -1833,6 +1833,9 @@ pub struct Minimap {
     pub backing: Quad,
     pub picture: Quad,
     pub fog: Vec<Quad>,
+    /// The rest of the party as the map page marks it, the other players'
+    /// characters last.
+    pub party: Vec<Quad>,
     pub arrow: Option<Quad>,
 }
 
@@ -1843,6 +1846,29 @@ impl Minimap {
             .into_iter()
             .chain(self.fog.iter().copied())
     }
+
+    /// What goes over the layout, in order.
+    pub fn over(self) -> impl Iterator<Item = Quad> {
+        self.party.into_iter().chain(self.arrow)
+    }
+}
+
+/// How strongly a companion's circle shows on the minimap, so that another
+/// player's stands out from it in the same colour.
+const FAINT: f32 = 0.55;
+
+/// Where a circle `size` across, whose character stands at `at`, shows in
+/// the minimap's view `window`. One past its side is moved to the side,
+/// towards where it stands.
+fn held_inside(window: [f32; 4], at: [f32; 2], size: f32) -> [f32; 2] {
+    let half = [window[2], window[3]].map(|side| ((side - size) / 2.0).max(0.0));
+    let centre = [window[0] + window[2] / 2.0, window[1] + window[3] / 2.0];
+    let away = [at[0] - centre[0], at[1] - centre[1]];
+    let share = (0..2)
+        .filter(|&axis| away[axis].abs() > half[axis])
+        .map(|axis| half[axis] / away[axis].abs())
+        .fold(1.0, f32::min);
+    [centre[0] + away[0] * share, centre[1] + away[1] * share]
 }
 
 /// The minimap of `view` in `gui` (placed by `place`, which stretched it
@@ -1853,7 +1879,10 @@ impl Minimap {
 /// player's place is at `LBL_MAPVIEW`'s centre and clipped to it, and
 /// `LBL_ARROW`'s texture at its size at the centre, turned; the cells the
 /// party has not explored dark over the picture's used part (`map::fog`; its
-/// `MinimapView::used` share of its width). `None` without
+/// `MinimapView::used` share of its width). The rest of the party shows as
+/// the map page's circles in the palette's `colour`, as large beside the
+/// arrow as there: a companion's fainter and only inside the view, another
+/// player's held at the view's side while it stands outside. `None` without
 /// the view or the picture. KOTOR's `LBL_MAP` (the picture's holder) and
 /// `LBL_ARROW` themselves stay hidden.
 pub fn minimap(
@@ -1862,6 +1891,7 @@ pub fn minimap(
     stretch: f32,
     textures: &mut dyn Textures,
     source: Source,
+    colour: [f32; 3],
 ) -> Option<Minimap> {
     let window = rect_of(gui.find("LBL_MAPVIEW")?);
     let centre = [window[0] + window[2] / 2.0, window[1] + window[3] / 2.0];
@@ -1903,12 +1933,34 @@ pub fn minimap(
         })
     });
     let used = [picture.rect[0], picture.rect[1], width * view.used, height];
+    let size = gui.find("LBL_ARROW").map_or(0.0, |control| {
+        rect_of(control)[2] * crate::screens::map::CIRCLE / crate::screens::map::ARROW
+    });
+    let mut party: Vec<Quad> = Vec::new();
+    for other in [false, true] {
+        for (at, _) in view.party.iter().filter(|(_, player)| *player == other) {
+            let mut at = [
+                picture.rect[0] + at[0] * width,
+                picture.rect[1] + at[1] * height,
+            ];
+            if other {
+                at = held_inside(window, at, size);
+            }
+            let what = (Source::Campaign, crate::screens::map::MEMBER);
+            let mark = crate::screens::map::mark(textures, what, at, size, colour, window);
+            party.extend(mark.map(|mut mark| {
+                mark.color[3] = if other { 1.0 } else { FAINT };
+                mark
+            }));
+        }
+    }
     Some(Minimap {
         backing: Quad::solid(window, [0.0, 0.0, 0.0, 1.0]),
         picture,
         fog: view.fog.as_ref().map_or(Vec::new(), |cells| {
             crate::screens::map::fog(cells, used, window, textures)
         }),
+        party,
         arrow,
     })
 }

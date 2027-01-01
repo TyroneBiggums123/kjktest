@@ -172,9 +172,10 @@ struct Kept {
 /// The parts of the HUD drawn afresh each frame (`Hud::moving`).
 #[derive(Default)]
 struct Moving {
-    /// The minimap's picture, under the layout, and its arrow, over it.
+    /// The minimap's picture, under the layout, and the party's marks with
+    /// the player's arrow, over it.
     under: Vec<Quad>,
-    arrow: Option<Quad>,
+    arrow: Vec<Quad>,
     duel: Vec<Quad>,
     badges: Vec<Quad>,
 }
@@ -189,7 +190,7 @@ struct Drawn {
     /// Whether the HUD's pictures keep their shape (`Hud::pictures`).
     pictures: bool,
     /// The HUD's view without what `Hud::moving` draws: the main
-    /// character's place and turn on the minimap, and how full the duel
+    /// character's place and turn on the minimap, the others' places there, and how full the duel
     /// bars are.
     hud: Option<crate::vm::HudView>,
     party: Vec<crate::vm::MemberView>,
@@ -970,6 +971,7 @@ impl Hud {
                 minimap: hud.minimap.map(|minimap| crate::vm::MinimapView {
                     at: [0.0; 2],
                     spin: 0.0,
+                    party: Vec::new(),
                     ..minimap
                 }),
                 duel: hud.duel.map(|_| crate::vm::DuelBars::default()),
@@ -1008,12 +1010,12 @@ impl Hud {
         // The kept quads with this frame's among them, in the order one
         // drawing of the whole HUD gives.
         let (arrow_at, duel_at) = (kept.arrow_at, kept.duel_at);
-        let arrows = usize::from(moving.arrow.is_some());
+        let arrows = moving.arrow.len();
         let added = moving.under.len() + arrows + moving.duel.len() + moving.badges.len();
         let mut quads = Vec::with_capacity(kept.out.quads.len() + added);
         quads.extend_from_slice(&moving.under);
         quads.extend_from_slice(&kept.out.quads[..arrow_at]);
-        quads.extend(moving.arrow);
+        quads.extend_from_slice(&moving.arrow);
         quads.extend_from_slice(&kept.out.quads[arrow_at..duel_at]);
         quads.extend_from_slice(&moving.duel);
         quads.extend_from_slice(&kept.out.quads[duel_at..]);
@@ -1092,11 +1094,11 @@ impl Hud {
         let (vm, brush) = (frame.vm, frame.brush);
         placed.sized(frame, window, |assets, _| {
             let shown = vm.hud.as_ref()?;
-            // The minimap's picture under the layout (its border), the arrow over.
-            let minimap = shown
-                .minimap
-                .as_ref()
-                .and_then(|view| hud::minimap(gui, view, stretch, assets, source));
+            // The minimap's picture under the layout (its border), the
+            // party's marks and the arrow over.
+            let minimap = shown.minimap.as_ref().and_then(|view| {
+                hud::minimap(gui, view, stretch, assets, source, brush.palette.base)
+            });
             let (mut duel, mut badges) = (DrawList::default(), DrawList::default());
             let mut painter = brush.painter(assets, source);
             if shown.duel.is_some()
@@ -1107,7 +1109,7 @@ impl Hud {
             hud::badges(gui, vm, &mut painter, &mut badges);
             Some(Moving {
                 under: minimap.iter().flat_map(hud::Minimap::under).collect(),
-                arrow: minimap.and_then(|minimap| minimap.arrow),
+                arrow: (minimap.into_iter()).flat_map(hud::Minimap::over).collect(),
                 duel: duel.quads,
                 badges: badges.quads,
             })
