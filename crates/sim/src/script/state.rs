@@ -155,7 +155,7 @@ pub struct State {
     pub delayed: Vec<Delayed>,
     /// The next `Delayed::order`.
     pub next: u64,
-    /// When a script showed the first seat the upgrade bench, while it is
+    /// When a script showed a player the upgrade bench, while it is
     /// up: the code that script deferred after waits (`Delayed::bench`).
     pub bench_up: Option<u64>,
     /// Each object's action queue, front first.

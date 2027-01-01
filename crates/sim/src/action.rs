@@ -246,7 +246,7 @@ pub enum Action {
     /// one opens, which sets the map page's return button
     /// (`SetReturnStrref`).
     ScreenOpened,
-    /// The first seat closed the upgrade bench a script showed: what that
+    /// The player a script showed the upgrade bench closed it: what that
     /// script delayed after showing it runs from now on, as long after as
     /// it was asked for (`script::State::bench_closed`). Both games pause
     /// while their upgrade screen is up, so such a script's delays wait for

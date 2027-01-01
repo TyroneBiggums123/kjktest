@@ -5788,7 +5788,8 @@ impl Engine<'_> {
                 if bound == ShowChemicalUpgradeScreen || (args.len() > 1 && int(args, 2) == 0) =>
             {
                 let lab = bound == ShowChemicalUpgradeScreen;
-                let maker = self.acting_for_screen();
+                let opener = self.bench_opener();
+                let maker = opener.unwrap_or_else(|| self.acting_for_screen());
                 let list = match lab {
                     true => crate::inventory::workshop::LAB.to_string(),
                     false => text(args, 4).to_ascii_lowercase(),
@@ -5803,13 +5804,13 @@ impl Engine<'_> {
                     self.state
                         .bench(&bench, item.map(|item| item.0), !lab && int(args, 3) == 0);
                 self.bench_up();
-                self.tell(None, Notice::Show(screen))
+                self.tell(opener, Notice::Show(screen))
             }
             ShowUpgradeScreen | ShowChemicalUpgradeScreen => {
                 let item = object(args, 0);
                 let item = (item != ObjectId::INVALID).then_some(item.0);
                 self.bench_up();
-                self.tell(None, Notice::Show(Screen::Upgrade { item }))
+                self.tell(self.bench_opener(), Notice::Show(Screen::Upgrade { item }))
             }
             ShowLevelUpGUI => self.tell(None, Notice::Show(Screen::LevelUp)),
             // The galaxy map (`script::state::Galaxy`): the planets scripts
@@ -6104,8 +6105,8 @@ impl Engine<'_> {
     }
 
     /// The upgrade bench (or the lab station) shown: both games pause while
-    /// it is up, so what this run defers from now on waits until the first
-    /// seat closes it (`Action::ScreenClosed`, `State::bench_closed`).
+    /// it is up, so what this run defers from now on waits until the player
+    /// it shows for closes it (`Action::ScreenClosed`, `State::bench_closed`).
     fn bench_up(&mut self) {
         self.state.bench_up.get_or_insert(self.view.now_ms);
         self.benched = true;
@@ -6919,6 +6920,28 @@ impl Engine<'_> {
         self.seated_user().or(self.event.leads).unwrap_or(acting)
     }
 
+    /// The body of the player whose use opened the bench this run shows, in
+    /// a session of several players. The bench opens for that player alone,
+    /// so each of them can be at one of their own. In this order:
+    /// 1. The body that uses the conversation running (`seated_user`).
+    /// 2. The companion a guest drives whose act raised the event
+    ///    (`Event::leads`).
+    /// 3. The body whose use raised the event (`Event::asker`), or that asked
+    ///    for the conversation that is ending (`Talk::ending`).
+    ///
+    /// `None` when nobody's use did, such as a story's script: the bench then
+    /// shows for every player.
+    fn bench_opener(&self) -> Option<ObjectId> {
+        if !self.view.together() {
+            return None;
+        }
+        let played = |body: &ObjectId| self.view.seat_of(*body).is_some();
+        self.seated_user()
+            .or(self.event.leads.filter(played))
+            .or(self.event.asker.filter(played))
+            .or(self.state.talk.ending.filter(played))
+    }
+
     /// Whether `id` is a player's character: a PC, a guest's character in
     /// the area, the companion leading in its player's hands (`leading`), or
     /// the one a guest drives into or out of the trigger this run is for
@@ -7249,8 +7272,7 @@ impl Engine<'_> {
                 let now = global(&self.state.numbers, total).copied().unwrap_or(0);
                 if now != i32::from(i8::MAX) {
                     let to = (now + by).min(i32::from(i8::MAX));
-                    let to = i32::from(to as i8);
-                    influence::set_number(self.view, self.state, self.out, total, to);
+                    set_global(&mut self.state.numbers, total, i32::from(to as i8));
                 }
             }
         }

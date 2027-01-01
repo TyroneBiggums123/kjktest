@@ -271,12 +271,10 @@ pub(super) fn seat_actions(
             // `SimV7Host` access (and paused `Action::Mod` runs in
             // `Stage::ModPausedActions`).
             Action::Mod { .. } => continue,
-            // The upgrade bench a script showed, closed by the first seat:
-            // what that script deferred after showing it runs on.
+            // The upgrade bench a script showed, closed by the player it
+            // showed for: what that script deferred after showing it runs on.
             Action::ScreenClosed => {
-                if *seat == crate::world::LEADER_SEAT {
-                    state.bench_closed(view.now_ms);
-                }
+                state.bench_closed(view.now_ms);
                 continue;
             }
             // KOTOR runs its screen script each time an in-game screen opens.
@@ -625,6 +623,7 @@ pub(super) fn answers(
     state: &mut State,
     inputs: &crate::input::TickInput,
     bodies: &[(crate::input::Seat, ObjectId)],
+    now_ms: u64,
 ) -> BTreeMap<u8, Answer> {
     // A seat with no command has dropped: its marks go, and its next byte
     // starts the count again.
@@ -637,6 +636,10 @@ pub(super) fn answers(
         })
         .copied()
         .collect();
+    // A player who dropped closes no bench: what waits for one goes on.
+    if !dropped.is_empty() {
+        state.bench_closed(now_ms);
+    }
     for seat in dropped {
         state.talk.heard.remove(&seat);
         for c in &mut state.talk.conversations {

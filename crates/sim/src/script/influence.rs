@@ -236,24 +236,11 @@ fn followed(numbers: &BTreeMap<String, i32>, presence: Option<&Presence>) -> i32
     })
 }
 
-/// A number global set by the rules, told to the campaign as well where the
-/// party's cell is one of several.
-pub(super) fn set_number(view: &View, state: &mut State, out: &mut Out, name: &str, value: i32) {
-    set_global(&mut state.numbers, name, value);
-    if view.party_view.is_some() {
-        out.campaign_intents
-            .push(sim_world::CampaignIntent::SetGlobalNumber {
-                name: name.to_string(),
-                value,
-            });
-    }
-}
-
 /// The player's alignment is now `to`: the global the companions follow
 /// says so, and every companion here follows it.
 pub(crate) fn lead(library: &Library, view: &View, state: &mut State, out: &mut Out, to: u8) {
     if declared(view.module, PC_ALIGNMENT, Global::Number) {
-        set_number(view, state, out, PC_ALIGNMENT, i32::from(to));
+        set_global(&mut state.numbers, PC_ALIGNMENT, i32::from(to));
     }
     let companions: Vec<ObjectId> = (0..NPC_TAGS.len() as u8)
         .filter_map(|npc| state.party.available.get(&npc)?.object)

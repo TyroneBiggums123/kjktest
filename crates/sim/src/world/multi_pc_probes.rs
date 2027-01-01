@@ -2471,8 +2471,185 @@ fn party_powers_reach_everyone_once() -> Result<String, String> {
     )
 }
 
+/// The scripts of `a_bench_opens_for_who_used_it`. `probe_bench` shows TSL's
+/// workbench, `probe_lab` its lab station and `probe_slots` the upgrade
+/// screen; each then sets the global `closed` a tenth of a second later.
+fn bench_lib() -> crate::script::Library {
+    const CATALOG: &str = r#"
+// 0
+object GetFirstPC();
+// 1
+void ShowUpgradeScreen(object oItem=OBJECT_INVALID, object oCharacter=OBJECT_INVALID, int nDisableItemCreation=0, int nDisableUpgrade=0, string sOverride2DA="");
+// 2
+void ShowChemicalUpgradeScreen(object oCharacter);
+// 3
+void DelayCommand(float fSeconds, action aActionToDelay);
+// 4
+void SetGlobalNumber(string sIdentifier, int nValue);
+"#;
+    let shows = |ops: &[Op]| {
+        let mut asm = Asm::default();
+        for op in ops {
+            asm.op(op.clone());
+        }
+        asm.op(Op::StoreState { bp: 0, sp: 0 })
+            .to(Op::Jmp, "delay")
+            .op(Op::Const(Const::Int(1)))
+            .op(Op::Const(Const::String(b"closed".to_vec())))
+            .op(call(4, 2))
+            .op(Op::Retn)
+            .label("delay")
+            .op(Op::Const(Const::Float(0.1)))
+            .op(call(3, 2))
+            .op(Op::Retn);
+        asm
+    };
+    // The games' scripts pass the main character, whoever used the bench.
+    let bench = |no_making: i32| {
+        [
+            Op::Const(Const::String(Vec::new())),
+            Op::Const(Const::Int(0)),
+            Op::Const(Const::Int(no_making)),
+            call(0, 0),
+            Op::Const(Const::Object(1)),
+            call(1, 5),
+        ]
+    };
+    script_lib(
+        CATALOG,
+        vec![
+            ("probe_bench", shows(&bench(0))),
+            ("probe_slots", shows(&bench(1))),
+            ("probe_lab", shows(&[call(0, 0), call(2, 1)])),
+        ],
+    )
+}
+
+/// The upgrade screens told since the last look: each seat's, with the
+/// character whose skills a bench counts.
+fn benches(world: &mut SimWorld) -> Vec<(u8, Option<u32>)> {
+    use crate::notice::Screen;
+    let mut seen: Vec<(u8, Option<u32>)> = (world.take_notices().into_iter())
+        .filter_map(|(seat, notice)| match notice {
+            Notice::Show(Screen::Workbench(bench)) => Some((seat.0, Some(bench.maker))),
+            Notice::Show(Screen::Upgrade { .. }) => Some((seat.0, None)),
+            _ => None,
+        })
+        .collect();
+    seen.sort_unstable();
+    seen
+}
+
+/// A bench opens for the player who used it alone, through its conversation
+/// or by its own script, and counts that player's character's skills. Two
+/// players used one each in the same step: each has their own. One that a
+/// story's script shows is for everyone. What its script deferred waits
+/// until the player closes it, whichever seat that is, or drops out.
+fn a_bench_opens_for_who_used_it() -> Result<String, String> {
+    const SCRIPTS: [&str; 3] = ["probe_bench", "probe_lab", "probe_slots"];
+    let started = || -> Result<(SimWorld, SimId, [SimId; 3]), String> {
+        let (mut world, _, [companion, _]) = session_with(bench_lib())?;
+        let guests = [join(&mut world, 1, 21)?, join(&mut world, 2, 22)?];
+        let host = (steps(&mut world, 1).body(Seat(0))).map(|entity| entity.id);
+        benches(&mut world);
+        let host = host.ok_or("no character for seat 0")?;
+        Ok((world, companion, [host, guests[0], guests[1]]))
+    };
+    let used = |world: &mut SimWorld, script: &str, by: Option<SimId>, at: SimId| {
+        let mut pending = Pending::new(script, ObjectId(at.0));
+        pending.asker = by.map(|by| ObjectId(by.0));
+        scripts_of(world).state.pending.push(pending);
+    };
+    let closed = |world: &SimWorld| {
+        (world.script_state().numbers.get("closed")).is_some_and(|closed| *closed == 1)
+    };
+    let mut wrong = Vec::new();
+    for script in SCRIPTS {
+        let maker = |who: SimId| (script != "probe_slots").then_some(who.0);
+        // By its own script.
+        let (mut world, at, bodies) = started()?;
+        for (seat, body) in (0u8..).zip(bodies) {
+            used(&mut world, script, Some(body), at);
+            steps(&mut world, 1);
+            let seen = benches(&mut world);
+            if seen != [(seat, maker(body))] {
+                wrong.push(format!("{script} used by seat {seat}: {seen:?}"));
+            }
+        }
+        // Two at once.
+        used(&mut world, script, Some(bodies[0]), at);
+        used(&mut world, script, Some(bodies[2]), at);
+        steps(&mut world, 1);
+        let seen = benches(&mut world);
+        if seen != [(0, maker(bodies[0])), (2, maker(bodies[2]))] {
+            wrong.push(format!("{script} used by seats 0 and 2: {seen:?}"));
+        }
+        // By nobody.
+        used(&mut world, script, None, at);
+        steps(&mut world, 1);
+        let seats: Vec<u8> = benches(&mut world).iter().map(|(seat, _)| *seat).collect();
+        if !(0..=2).all(|seat| seats.contains(&seat)) {
+            wrong.push(format!("{script} shown by the story: seats {seats:?}"));
+        }
+        // Through its conversation.
+        for seat in 0..3u8 {
+            let lib = talk_lib(bench_lib(), talking(2, script));
+            let (mut world, _, [companion, _]) = session_with(lib)?;
+            join(&mut world, 1, 21)?;
+            join(&mut world, 2, 22)?;
+            let body = (steps(&mut world, 1).body(Seat(seat)))
+                .map(|entity| entity.id)
+                .ok_or(format!("no character for seat {seat}"))?;
+            benches(&mut world);
+            start_talk(&mut world, companion, ObjectId(body.0));
+            steps(&mut world, 3);
+            let seen = benches(&mut world);
+            if seen != [(seat, maker(body))] {
+                wrong.push(format!("{script} in seat {seat}'s conversation: {seen:?}"));
+            }
+        }
+    }
+    // What waits for it.
+    let long = 125;
+    for seat in 0..3u8 {
+        let (mut world, at, bodies) = started()?;
+        used(&mut world, SCRIPTS[0], Some(bodies[usize::from(seat)]), at);
+        steps(&mut world, long);
+        let up = closed(&world);
+        step_with(
+            &mut world,
+            &SEATS,
+            vec![(Seat(seat), Action::ScreenClosed)],
+            long,
+        );
+        let after = closed(&world);
+        if up || !after {
+            wrong.push(format!(
+                "closed by seat {seat}: ran while up {up}, after {after}"
+            ));
+        }
+    }
+    let (mut world, at, bodies) = started()?;
+    used(&mut world, SCRIPTS[0], Some(bodies[2]), at);
+    steps(&mut world, long);
+    let up = closed(&world);
+    step_with(&mut world, &[0, 1, 3], Vec::new(), long);
+    let after = closed(&world);
+    if up || !after {
+        wrong.push(format!("seat 2 dropped: ran while up {up}, after {after}"));
+    }
+    check(
+        wrong.is_empty(),
+        format!("three kinds of bench, used by three seats; wrong: {wrong:?}"),
+    )
+}
+
 pub fn probes() -> crate::probe::Checks {
     vec![
+        (
+            "a_bench_opens_for_who_used_it",
+            a_bench_opens_for_who_used_it(),
+        ),
         (
             "party_powers_reach_everyone_once",
             party_powers_reach_everyone_once(),

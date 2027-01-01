@@ -6752,7 +6752,7 @@ fn guests_drive_companions() {
 #[test]
 fn players_own_characters() {
     approved_tests::init_stage_plugins();
-    probed("multi_pc", &sim::multi_pc::probes(), 35);
+    probed("multi_pc", &sim::multi_pc::probes(), 36);
 }
 
 /// Conversations in co-op (I31): `sim::coop_talk::probes`, every phase's

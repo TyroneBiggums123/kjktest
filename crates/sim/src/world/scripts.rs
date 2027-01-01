@@ -970,7 +970,7 @@ pub(super) fn scripts(
     co_pcs.sort_by_key(|pc| pc.slot);
     list.truncate(filled);
     party.sort();
-    let mut picks = answers(&mut scripts.state, &inputs.0, &party);
+    let mut picks = answers(&mut scripts.state, &inputs.0, &party, now);
     // The companion leading answers for its player where it stands: a
     // conversation a script started with the party leader (Trask's Security
     // tutorial), or one its use started.
